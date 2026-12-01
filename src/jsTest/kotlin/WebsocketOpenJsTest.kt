@@ -30,57 +30,64 @@ import kotlin.time.Duration.Companion.seconds
  * `error` on the next tick, after Ktor already removed its listeners, so Node would throw it as
  * uncaught. A browser ignores an `error` event nobody listens to; [BrowserLikeWsErrors] makes `ws`
  * do the same while these tests run.
+ *
+ * Node only (it needs a TCP server): in the browser runner it registers no tests.
  */
 class WebsocketOpenJsTest : StringSpec({
 
-    beforeSpec { BrowserLikeWsErrors.install() }
-    afterSpec { BrowserLikeWsErrors.uninstall() }
+    if (isNode()) {
+        beforeSpec { BrowserLikeWsErrors.install() }
+        afterSpec { BrowserLikeWsErrors.uninstall() }
 
-    "closes the opening socket when the open times out" {
-        val server = SilentServer.start()
-        val http = HttpClient { install(WebSockets) }
-        val client = KtorWebsocketLoxoneClient(
-            http,
-            LoxoneEndpoint.local("127.0.0.1", server.port),
-            dispatcher = Dispatchers.Default,
-            wsOpenTimeout = 500.milliseconds
-        )
-        try {
-            shouldThrow<LoxoneException> { client.callRaw("jdev/cfg/api") }
-            withTimeout(2.seconds) { server.accepted.await() }
+        "closes the opening socket when the open times out" {
+            val server = SilentServer.start()
+            val http = HttpClient { install(WebSockets) }
+            val client = KtorWebsocketLoxoneClient(
+                http,
+                LoxoneEndpoint.local("127.0.0.1", server.port),
+                dispatcher = Dispatchers.Default,
+                wsOpenTimeout = 500.milliseconds
+            )
+            try {
+                shouldThrow<LoxoneException> { client.callRaw("jdev/cfg/api") }
+                withTimeout(2.seconds) { server.accepted.await() }
 
-            withTimeout(3.seconds) { server.closedByClient.await() }
-            server.closedByClient.isCompleted shouldBe true
-        } finally {
-            client.close()
-            http.close()
-            server.close()
+                withTimeout(3.seconds) { server.closedByClient.await() }
+                server.closedByClient.isCompleted shouldBe true
+            } finally {
+                client.close()
+                http.close()
+                server.close()
+            }
         }
-    }
 
-    "closes the opening socket when closed while connecting" {
-        val server = SilentServer.start()
-        val http = HttpClient { install(WebSockets) }
-        val client = KtorWebsocketLoxoneClient(
-            http,
-            LoxoneEndpoint.local("127.0.0.1", server.port),
-            dispatcher = Dispatchers.Default
-        )
-        try {
-            val attempt = async { runCatching { client.callRaw("jdev/cfg/api") } }
-            withTimeout(2.seconds) { server.accepted.await() }
+        "closes the opening socket when closed while connecting" {
+            val server = SilentServer.start()
+            val http = HttpClient { install(WebSockets) }
+            val client = KtorWebsocketLoxoneClient(
+                http,
+                LoxoneEndpoint.local("127.0.0.1", server.port),
+                dispatcher = Dispatchers.Default
+            )
+            try {
+                val attempt = async { runCatching { client.callRaw("jdev/cfg/api") } }
+                withTimeout(2.seconds) { server.accepted.await() }
 
-            withTimeout(2.seconds) { client.close() }
+                withTimeout(2.seconds) { client.close() }
 
-            withTimeout(2.seconds) { attempt.await() }.isFailure shouldBe true
-            withTimeout(3.seconds) { server.closedByClient.await() }
-            server.closedByClient.isCompleted shouldBe true
-        } finally {
-            http.close()
-            server.close()
+                withTimeout(2.seconds) { attempt.await() }.isFailure shouldBe true
+                withTimeout(3.seconds) { server.closedByClient.await() }
+                server.closedByClient.isCompleted shouldBe true
+            } finally {
+                http.close()
+                server.close()
+            }
         }
     }
 })
+
+private fun isNode(): Boolean =
+    js("typeof process !== 'undefined' && process.versions != null && process.versions.node != null") as Boolean
 
 /** While installed, `ws` drops an `error` event that has no listener, as a browser would. */
 private object BrowserLikeWsErrors {
