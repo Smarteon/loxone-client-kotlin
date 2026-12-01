@@ -242,6 +242,16 @@ LOX_ADDRESS=https://your-miniserver LOX_USER=user LOX_PASS=pass ./gradlew jsNode
 
 ---
 
+## WebSocket open on Node
+
+On Node, Ktor's JS engine opens WebSockets with the `ws` package instead of the browser
+`WebSocket`. When the client gives up an open (timeout, `close()` while connecting), Ktor removes
+its listeners and closes the `CONNECTING` socket; `ws` reports that as an `error` event on the
+next tick, and Node turns an `error` nobody listens to into an uncaught exception that ends the
+process. `guardWebSocketAbort()` (`src/jsMain/kotlin/ktor/WebSocketAbortGuard.js.kt`) patches
+`ws`'s `close()` once so that closing a `CONNECTING` socket first adds a no-op `error` listener.
+Regression guard: `src/jsTest/kotlin/WebsocketOpenJsTest.kt` (Node only).
+
 ## Known limitations
 
 - `Control.details` and `SubControl.details` (`JsonElement?`) are typed as `any` in the

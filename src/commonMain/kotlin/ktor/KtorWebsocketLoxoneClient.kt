@@ -307,24 +307,18 @@ class KtorWebsocketLoxoneClient internal constructor(
      * Opens the WebSocket, bounded by [wsOpenTimeout]: a socket that neither opens nor fails
      * (e.g. its SYN lost while the network is down) would otherwise hang the connect forever.
      *
-     * The socket lives in a job of this client's own [scope] ([runSocket]), not in the HttpClient's
-     * scope as with Ktor's `webSocketSession()`: cancelling only the wait for it would leave the
-     * socket opening for good. On the JS engine such a socket stays `CONNECTING`, and browsers
-     * queue every later WebSocket to the same host behind it (RFC 6455, 4.1), so the client could
-     * not reconnect until the page reloads. So when the open times out, the caller is cancelled
-     * (e.g. by `LoxoneMiniserver.close()`) or [close] cancels [scope], the job is cancelled, which
-     * makes the engine close the socket. Once open, the job keeps the session until it ends.
+     * The socket lives in a job of this client's own [scope] ([runSocket], via [openInScope]), not
+     * in the HttpClient's scope as with Ktor's `webSocketSession()`: cancelling only the wait for it
+     * would leave the socket opening for good. On the JS engine such a socket stays `CONNECTING`,
+     * and browsers queue every later WebSocket to the same host behind it (RFC 6455, 4.1), so the
+     * client could not reconnect until the page reloads. So when the open times out, the caller is
+     * cancelled (e.g. by `LoxoneMiniserver.close()`) or [close] cancels [scope], the job is
+     * cancelled, which makes the engine close the socket. Once open, the job keeps the session
+     * until it ends. [guardWebSocketAbort] keeps that close from crashing a Node process.
      */
     private suspend fun openSession(): ClientWebSocketSession {
-        val opened = CompletableDeferred<ClientWebSocketSession>()
-        val socketJob = scope.launch { runSocket(opened) }
-        var session: ClientWebSocketSession? = null
-        try {
-            session = withTimeoutOrNull(wsOpenTimeout) { opened.await() }
-        } finally {
-            if (session == null) socketJob.cancel()
-        }
-        return session ?: throw LoxoneException("WebSocket not opened within $wsOpenTimeout")
+        guardWebSocketAbort()
+        return openInScope(scope, wsOpenTimeout, ::runSocket)
     }
 
     /**
@@ -505,4 +499,34 @@ class KtorWebsocketLoxoneClient internal constructor(
         private val KEEP_ALIVE_INTERVAL = 4.minutes
         private val KEEP_ALIVE_RESPONSE_TIMEOUT = 30.seconds
     }
+}
+
+/**
+ * Runs [open] in a new job of [scope] and waits up to [timeout] for it to hand over a value through
+ * the deferred it gets; [open] then keeps running, owning what it opened, until that ends.
+ *
+ * The wait never outlives the job's chance to deliver: when the wait ends without a value (timeout,
+ * caller cancelled) the job is cancelled, and when the job ends without handing one over (it
+ * failed, or it never ran because [scope] was cancelled in the meantime, e.g. by a concurrent
+ * close) the caller fails right away instead of waiting out [timeout].
+ */
+internal suspend fun <T : Any> openInScope(
+    scope: CoroutineScope,
+    timeout: Duration,
+    open: suspend (CompletableDeferred<T>) -> Unit
+): T {
+    val opened = CompletableDeferred<T>()
+    val job = scope.launch { open(opened) }
+    job.invokeOnCompletion { cause ->
+        // No-op when a value or a more specific failure was already handed over.
+        val reason = if (cause is CancellationException) "opening cancelled" else "ended before it opened"
+        opened.completeExceptionally(LoxoneException("WebSocket $reason", cause))
+    }
+    var value: T? = null
+    try {
+        value = withTimeoutOrNull(timeout) { opened.await() }
+    } finally {
+        if (value == null) job.cancel()
+    }
+    return value ?: throw LoxoneException("WebSocket not opened within $timeout")
 }
