@@ -8,8 +8,14 @@ import cz.smarteon.loxkt.message.TestingMessages.okMsg
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
+import io.ktor.client.*
+import io.ktor.client.plugins.websocket.*
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.withTimeout
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -54,5 +60,48 @@ class WebsocketLoxoneClientIT : StringSpec({
         // exercises the public constructor (builds its own HttpClient); no session is opened
         val client = KtorWebsocketLoxoneClient(LoxoneEndpoint.local("127.0.0.1"))
         client.close()
+    }
+
+    // A socket left CONNECTING after its open is given up holds the server's slot and, in browsers,
+    // blocks every later WebSocket to that host (RFC 6455, 4.1): it must be closed, not just abandoned.
+    "should close the opening socket when the open times out" {
+        SilentTcpServer().use { server ->
+            val http = HttpClient { install(WebSockets) }
+            val client = KtorWebsocketLoxoneClient(
+                http,
+                LoxoneEndpoint.local("127.0.0.1", server.port),
+                dispatcher = Dispatchers.Default,
+                wsOpenTimeout = 500.milliseconds
+            )
+
+            shouldThrow<LoxoneException> { client.callRaw("jdev/cfg/api") }
+            val socket = withTimeout(2.seconds) { server.accepted.receive() }
+
+            server.awaitClosedByClient(socket, within = 3.seconds) shouldBe true
+
+            client.close()
+            http.close()
+        }
+    }
+
+    "should close the opening socket when closed while connecting" {
+        SilentTcpServer().use { server ->
+            val http = HttpClient { install(WebSockets) }
+            val client = KtorWebsocketLoxoneClient(
+                http,
+                LoxoneEndpoint.local("127.0.0.1", server.port),
+                dispatcher = Dispatchers.Default
+            )
+
+            val attempt = async { runCatching { client.callRaw("jdev/cfg/api") } }
+            val socket = withTimeout(2.seconds) { server.accepted.receive() }
+
+            withTimeout(2.seconds) { client.close() }
+
+            withTimeout(2.seconds) { attempt.await() }.isFailure shouldBe true
+            server.awaitClosedByClient(socket, within = 3.seconds) shouldBe true
+
+            http.close()
+        }
     }
 })

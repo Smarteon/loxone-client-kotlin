@@ -24,6 +24,8 @@ import io.ktor.client.statement.*
 import io.ktor.http.*
 import io.ktor.websocket.*
 import io.ktor.websocket.CloseReason.Codes.*
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -44,6 +46,7 @@ import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.concurrent.Volatile
 import kotlin.jvm.JvmOverloads
+import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
 import kotlin.time.Duration.Companion.seconds
 
@@ -56,7 +59,9 @@ class KtorWebsocketLoxoneClient internal constructor(
     dispatcher: CoroutineDispatcher = Dispatchers.Default,
     eventBufferSize: Int = DEFAULT_EVENT_BUFFER_SIZE,
     /** Whether [client] was created here, so [close] closes it too (a passed-in one stays open). */
-    private val ownsClient: Boolean = false
+    private val ownsClient: Boolean = false,
+    /** How long opening the WebSocket may take; see [openSession]. */
+    private val wsOpenTimeout: Duration = WS_OPEN_TIMEOUT
 ) : WebsocketLoxoneClient {
 
     @JvmOverloads constructor(
@@ -299,21 +304,59 @@ class KtorWebsocketLoxoneClient internal constructor(
     }
 
     /**
-     * Opens the WebSocket, bounded by [WS_OPEN_TIMEOUT]: a socket that neither opens nor fails
+     * Opens the WebSocket, bounded by [wsOpenTimeout]: a socket that neither opens nor fails
      * (e.g. its SYN lost while the network is down) would otherwise hang the connect forever.
-     * On timeout the opening socket is cancelled, which closes it.
+     *
+     * The socket lives in a job of this client's own [scope] ([runSocket]), not in the HttpClient's
+     * scope as with Ktor's `webSocketSession()`: cancelling only the wait for it would leave the
+     * socket opening for good. On the JS engine such a socket stays `CONNECTING`, and browsers
+     * queue every later WebSocket to the same host behind it (RFC 6455, 4.1), so the client could
+     * not reconnect until the page reloads. So when the open times out, the caller is cancelled
+     * (e.g. by `LoxoneMiniserver.close()`) or [close] cancels [scope], the job is cancelled, which
+     * makes the engine close the socket. Once open, the job keeps the session until it ends.
      */
-    private suspend fun openSession(): ClientWebSocketSession =
-        withTimeoutOrNull(WS_OPEN_TIMEOUT) {
-            client.webSocketSession(
-                host = endpoint?.host,
-                port = endpoint?.port,
-                path = if (endpoint != null) endpoint.path + WS_PATH else WS_PATH,
-                block = {
-                    url.protocol = if (endpoint?.useSsl == true) URLProtocol.WSS else URLProtocol.WS
+    private suspend fun openSession(): ClientWebSocketSession {
+        val opened = CompletableDeferred<ClientWebSocketSession>()
+        val socketJob = scope.launch { runSocket(opened) }
+        var session: ClientWebSocketSession? = null
+        try {
+            session = withTimeoutOrNull(wsOpenTimeout) { opened.await() }
+        } finally {
+            if (session == null) socketJob.cancel()
+        }
+        return session ?: throw LoxoneException("WebSocket not opened within $wsOpenTimeout")
+    }
+
+    /**
+     * Opens the socket and hands it to [opened], then holds it until its outgoing channel closes,
+     * like Ktor's `webSocketSession()` does. A failure goes to [opened] only: rethrown, it would
+     * cancel [scope] and with it the whole client.
+     */
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun runSocket(opened: CompletableDeferred<ClientWebSocketSession>) {
+        try {
+            client.prepareRequest {
+                url {
+                    protocol = URLProtocol.WS
+                    port = protocol.defaultPort
                 }
-            )
-        } ?: throw LoxoneException("WebSocket not opened within $WS_OPEN_TIMEOUT")
+                method = HttpMethod.Get
+                url("ws", endpoint?.host, endpoint?.port, endpoint?.let { it.path + WS_PATH } ?: WS_PATH)
+                url.protocol = if (endpoint?.useSsl == true) URLProtocol.WSS else URLProtocol.WS
+            }.body<DefaultClientWebSocketSession, Unit> { newSession ->
+                opened.complete(newSession)
+                val ended = CompletableDeferred<Unit>()
+                newSession.outgoing.invokeOnClose { ended.complete(Unit) }
+                ended.await()
+            }
+        } catch (e: CancellationException) {
+            opened.completeExceptionally(LoxoneException("WebSocket opening cancelled", e))
+            throw e
+        } catch (e: Exception) {
+            // after the socket opened, the session reports its own end (sessionLost)
+            if (!opened.completeExceptionally(e)) logger.debug(e) { "WebSocket session ended with an error" }
+        }
+    }
 
     private suspend fun processFrame(frame: Frame) {
         when (frame.frameType) {
