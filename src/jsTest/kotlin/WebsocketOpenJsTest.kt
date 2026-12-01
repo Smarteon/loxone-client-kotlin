@@ -27,18 +27,14 @@ import kotlin.time.Duration.Companion.seconds
  * Flat [StringSpec]: Kotest nesting is unsupported on the JS runner (AGENTS.md).
  *
  * On Node, Ktor's JS engine uses the `ws` package. Closing a `CONNECTING` socket makes `ws` emit
- * `error` on the next tick, after Ktor already removed its listeners, so Node would throw it as
- * uncaught. A browser ignores an `error` event nobody listens to; [BrowserLikeWsErrors] makes `ws`
- * do the same while these tests run.
+ * `error` on the next tick, after Ktor already removed its listeners; without the client's
+ * `guardWebSocketAbort` Node throws it as uncaught and these tests fail.
  *
  * Node only (it needs a TCP server): in the browser runner it registers no tests.
  */
 class WebsocketOpenJsTest : StringSpec({
 
     if (isNode()) {
-        beforeSpec { BrowserLikeWsErrors.install() }
-        afterSpec { BrowserLikeWsErrors.uninstall() }
-
         "closes the opening socket when the open times out" {
             val server = SilentServer.start()
             val http = HttpClient { install(WebSockets) }
@@ -88,29 +84,6 @@ class WebsocketOpenJsTest : StringSpec({
 
 private fun isNode(): Boolean =
     js("typeof process !== 'undefined' && process.versions != null && process.versions.node != null") as Boolean
-
-/** While installed, `ws` drops an `error` event that has no listener, as a browser would. */
-private object BrowserLikeWsErrors {
-    private var prototype: dynamic = null
-    private var originalEmit: dynamic = null
-
-    suspend fun install() {
-        val ws = (js("import('ws')") as Promise<dynamic>).await()
-        val proto = ws.default.prototype
-        val original = proto.emit
-        prototype = proto
-        originalEmit = original
-        proto.emit = js(
-            "(function (original) { return function (event) {" +
-                " if (event === 'error' && this.listenerCount('error') === 0) return false;" +
-                " return original.apply(this, arguments); }; })"
-        )(original)
-    }
-
-    fun uninstall() {
-        if (prototype != null) prototype.emit = originalEmit
-    }
-}
 
 /** Node `net` server that accepts one connection, reads it and never answers. */
 private class SilentServer private constructor(private val server: dynamic, val port: Int) {

@@ -21,8 +21,8 @@ Published as `cz.smarteon.loxone:loxone-client-kotlin` on Maven Central.
 
 - **JDK 21 required** for build; produces JVM 17 bytecode.
 - Version catalog at `gradle/libs.versions.toml` — never hardcode versions.
-- Native tests (`linuxX64Test`, `linuxArm64Test`) and JS browser tests are **disabled**; JS runs on Node (`jsNodeTest`).
-- Ktor engine: CIO on JVM/Linux, JS engine on browser.
+- Native tests (`linuxX64Test`, `linuxArm64Test`) are **disabled**. JS tests run on Node (`jsNodeTest`) and in headless Chrome (`jsBrowserTest`); a Node-only JS test must register its tests only on Node.
+- Ktor engine: CIO on JVM/Linux, JS engine on JS (native `WebSocket` in browsers, the `ws` package on Node; see `guardWebSocketAbort`).
 - **Kotlin/JS is an ES module** (`useEsModules()`): reference npm packages via `@JsModule`
   externals — `require(...)` is undefined at runtime. JS crypto uses `node-forge` (RSA) and
   `crypto-js` (AES); `jsencrypt` is unusable (its npm `main` is a browser bundle needing `window`).
