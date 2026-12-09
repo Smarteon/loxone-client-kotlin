@@ -1,9 +1,11 @@
 package cz.smarteon.loxkt.ktor
 
+import cz.smarteon.loxkt.Codec
 import cz.smarteon.loxkt.InMemoryTokenRepository
 import cz.smarteon.loxkt.LoxoneAuth
 import cz.smarteon.loxkt.LoxoneCommands
 import cz.smarteon.loxkt.LoxoneCredentials
+import cz.smarteon.loxkt.LoxoneCrypto
 import cz.smarteon.loxkt.LoxoneEndpoint
 import cz.smarteon.loxkt.LoxoneEndpoint.Companion.local
 import cz.smarteon.loxkt.LoxoneProfile
@@ -11,6 +13,7 @@ import cz.smarteon.loxkt.LoxoneTokenAuthenticator
 import cz.smarteon.loxkt.TimeUtils
 import cz.smarteon.loxkt.callForMsg
 import cz.smarteon.loxkt.message.ApiInfo
+import cz.smarteon.loxkt.message.Hashing
 import cz.smarteon.loxkt.message.LoxoneMsgVal
 import cz.smarteon.loxkt.message.TestingLoxValues.API_INFO_MSG_VAL
 import cz.smarteon.loxkt.message.TestingLoxValues.HASHING
@@ -28,7 +31,20 @@ import io.ktor.client.engine.mock.*
 import io.ktor.client.plugins.*
 import io.ktor.http.*
 import io.ktor.utils.io.core.*
+import io.ktor.utils.io.*
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
+import kotlin.random.Random
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 class HttpLoxoneClientTest : WordSpec({
@@ -153,6 +169,43 @@ class HttpLoxoneClientTest : WordSpec({
             }
             engine.requestHistory.map { it.url.encodedPath.split('/')[3] }.filter { it != "getkey2" } shouldBe
                 listOf("refreshjwt", "tokenAuthTest", "killtoken")
+        }
+
+        "sign concurrent requests with keys the Miniserver still holds" {
+            val miniserver = KeyPoolMiniserver()
+            withKeyPoolClient(miniserver) { client, _ ->
+                coroutineScope { List(10) { async { client.callRaw("jdev/sys/tokenAuthTest") } }.awaitAll() }
+            }
+            miniserver.refused shouldBe 0
+            miniserver.mostKeysWaiting shouldBe 2
+        }
+
+        "leave a key to other clients while refreshing the token over HTTP" {
+            val miniserver = KeyPoolMiniserver()
+            withKeyPoolClient(miniserver) { client, authenticator ->
+                coroutineScope {
+                    val requests = List(6) { async { client.callRaw("jdev/sys/tokenAuthTest") } }
+                    authenticator.refreshToken(client)
+                    requests.awaitAll()
+                }
+            }
+            miniserver.refused shouldBe 0
+            miniserver.mostKeysWaiting shouldBe 2
+        }
+
+        "sign other requests while a large answer is still coming" {
+            val bodies = CompletableDeferred<Unit>()
+            val miniserver = KeyPoolMiniserver(slowBody = bodies)
+            withKeyPoolClient(miniserver) { client, _ ->
+                coroutineScope {
+                    val downloads = List(2) { async { client.callRawForData("jdev/fsget/large") } }
+                    repeat(2) { miniserver.answered.receive() }
+                    client.callRaw("jdev/sys/tokenAuthTest")
+                    bodies.complete(Unit)
+                    downloads.awaitAll().forEach { it.size shouldBe 4 }
+                }
+            }
+            miniserver.refused shouldBe 0
         }
 
         "log requests without autht, tokens and password hashes" {
@@ -321,6 +374,101 @@ class HttpLoxoneClientTest : WordSpec({
     }
 
 })
+
+/**
+ * [block] with an HTTP client of [profile] whose token signs requests to [miniserver], under a timeout: a
+ * request waiting for a permit to sign that never comes would otherwise hang the test.
+ */
+private suspend fun withKeyPoolClient(
+    miniserver: KeyPoolMiniserver,
+    block: suspend (KtorHttpLoxoneClient, LoxoneTokenAuthenticator) -> Unit
+) {
+    val profile = LoxoneProfile(local("10.0.1.77"), LoxoneCredentials("user", "pass"))
+    val repository = InMemoryTokenRepository()
+    repository.putToken(profile, Token(KeyPoolMiniserver.TOKEN, byteArrayOf(1), TimeUtils.currentLoxoneSeconds().plus(9000), 4, false))
+    val authenticator = LoxoneTokenAuthenticator(profile, repository)
+    val client = KtorHttpLoxoneClient(profile.endpoint, LoxoneAuth.Token(authenticator), miniserver.engine)
+    try {
+        withTimeout(10.seconds) { block(client, authenticator) }
+    } finally {
+        client.close()
+    }
+}
+
+/**
+ * Signs requests as a Gen1 Miniserver on firmware 17.3.11.23 checks them: every `getkey2` answers a new key, which
+ * signs one request only, and of the keys not used yet it holds the last [POOL] (a fourth evicts the oldest). A
+ * request with a hash of a key it doesn't hold, in `autht` or in the path of `refreshjwt`, is refused with 401,
+ * counted in [refused]. [mostKeysWaiting] is the most keys issued and not used yet at once, evicted ones included.
+ * With [slowBody], `fsget` answers at once, but its body only once [slowBody] completes; each such answer goes to
+ * [answered].
+ */
+private class KeyPoolMiniserver(private val slowBody: CompletableDeferred<Unit>? = null) {
+    private val lock = Mutex()
+    private val keys = ArrayDeque<ByteArray>()
+    private var waiting = 0
+    private val tokens = mutableSetOf(TOKEN)
+    var refused = 0
+        private set
+    var mostKeysWaiting = 0
+        private set
+    val answered = Channel<Unit>(Channel.UNLIMITED)
+
+    val engine = MockEngine { request ->
+        val path = request.url.encodedPath
+        fun ok(value: String) =
+            respond(okMsg(path.substring(1), value), headers = headersOf("Content-Type", "application/json"))
+        if (path.startsWith("/jdev/sys/getkey2/")) {
+            val key = Random.nextBytes(20)
+            lock.withLock {
+                keys.addLast(key)
+                if (keys.size > POOL) keys.removeFirst()
+                waiting++
+                mostKeysWaiting = maxOf(mostKeysWaiting, waiting)
+            }
+            // Lets the other requests ask for their keys before this one signs with its own.
+            delay(20.milliseconds)
+            ok("""{"key": "${Codec.bytesToHex(key)}", "salt": "73", "hashAlg": "SHA1"}""")
+        } else {
+            val refresh = path.startsWith("/jdev/sys/refreshjwt/")
+            val hashes = listOfNotNull(request.url.parameters["autht"], if (refresh) path.split('/')[4] else null)
+            val accepted = lock.withLock { hashes.all { use(it) }.also { if (!it) refused++ } }
+            when {
+                !accepted -> respondError(HttpStatusCode.Unauthorized)
+                refresh -> {
+                    lock.withLock { tokens += "REFRESHED_TOKEN_VALUE" }
+                    ok(tokenRefreshResponse(TimeUtils.currentLoxoneSeconds().plus(9000)))
+                }
+                path.startsWith("/jdev/fsget/") -> {
+                    answered.send(Unit)
+                    respond(
+                        CoroutineScope(Dispatchers.Default).writer {
+                            slowBody?.await()
+                            channel.writeFully(byteArrayOf(1, 2, 3, 4))
+                        }.channel,
+                        HttpStatusCode.OK
+                    )
+                }
+                else -> ok("\"authenticated\"")
+            }
+        }
+    }
+
+    /** Uses up the held key [hash] was made with, by one of [tokens]; false when there is none. */
+    private fun use(hash: String): Boolean {
+        val key = keys.firstOrNull { key ->
+            tokens.any { LoxoneCrypto.loxoneHmac(it, Hashing(key, "", "SHA1"), "test") == hash }
+        } ?: return false
+        keys.remove(key)
+        waiting--
+        return true
+    }
+
+    companion object {
+        const val TOKEN = "tok"
+        private const val POOL = 3
+    }
+}
 
 /** A SHA256 password hash as `updateuserpwdh` carries it. */
 private const val HASH = "CB6EE76C8E5403AA303D353C4F2883700BEF489BDB8412D522C80507DF9394E4"

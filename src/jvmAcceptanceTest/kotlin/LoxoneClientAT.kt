@@ -26,6 +26,9 @@ import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.comparables.shouldBeLessThan
 import io.kotest.matchers.string.shouldMatch
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
@@ -55,6 +58,20 @@ fun commonAT(loxoneClient: LoxoneClient) = wordSpec {
         }
         "callForMsg ApiInfo" {
             loxoneClient.callForMsg(ApiInfo.command).version shouldMatch ".*\\d+\\.\\d+\\.\\d+.*"
+        }
+    }
+}
+
+/**
+ * Ten requests at once over HTTP, each signed with `autht` of a key of its own: more than the three keys a Gen1
+ * Miniserver holds (firmware 17.3.11.23).
+ */
+fun concurrentHttpAT(client: KtorHttpLoxoneClient) = wordSpec {
+    "KtorHttpLoxoneClient with a token" should {
+        "sign ten concurrent requests" {
+            coroutineScope {
+                List(10) { async { client.callRaw("jdev/cfg/version") } }.awaitAll().forEach { it shouldContain "200" }
+            }
         }
     }
 }
@@ -433,6 +450,7 @@ class LoxoneClientAT : WordSpec() {
 
         include(commonAT(httpClient))
         include(commonAT(websocketClient))
+        include(concurrentHttpAT(httpClient))
         include(websocketAT(websocketClient, authenticator, user))
         include(tokenWithoutPasswordAT(endpoint, user, password))
         include(userManagementAT(endpoint, user, password))
