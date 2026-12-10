@@ -79,35 +79,33 @@ class KtorHttpLoxoneClient internal constructor(
             authentication.tokenAuthenticator?.ensureAuthenticated(this)
         }
 
-        return httpClient.get {
-            commandRequest(command.authenticated) {
+        return request(
+            addAuth = command.authenticated,
+            path = {
                 appendPathSegments(command.pathSegments)
                 command.query.forEach { (name, value) -> parameters.append(name, value) }
             }
-        }.body(command.responseType.typeInfo)
+        ) { it.body(command.responseType.typeInfo) }
     }
 
-    override suspend fun callRaw(command: String): String = callRawForResponse(command).body()
+    override suspend fun callRaw(command: String): String =
+        callRawForResponse(command) { it.body() }
 
-    override suspend fun callRawForData(command: String): ByteArray = callRawForResponse(command).body()
+    override suspend fun callRawForData(command: String): ByteArray =
+        callRawForResponse(command) { it.body() }
 
-    private suspend fun callRawForResponse(command: String): HttpResponse {
+    private suspend fun <T> callRawForResponse(command: String, read: suspend (HttpResponse) -> T): T {
         authentication.tokenAuthenticator?.ensureAuthenticated(this)
-        return httpClient.get {
-            commandRequest {
-                appendEncodedPathSegments(command)
-            }
-        }
+        return request(path = { appendEncodedPathSegments(command) }, read = read)
     }
 
     override suspend fun postRaw(command: String, payload: ByteArray): String {
         authentication.tokenAuthenticator?.ensureAuthenticated(this)
-        return httpClient.post {
-            commandRequest {
-                appendPathSegments(command)
-            }
-            setBody(payload)
-        }.bodyAsText()
+        return request(
+            method = HttpMethod.Post,
+            path = { appendPathSegments(command) },
+            body = { setBody(payload) }
+        ) { it.bodyAsText() }
     }
 
     @Suppress("TooGenericExceptionCaught")
@@ -122,24 +120,42 @@ class KtorHttpLoxoneClient internal constructor(
         httpClient.close()
     }
 
-    private suspend fun HttpRequestBuilder.commandRequest(addAuth: Boolean = true, pathBuilder: URLBuilder.() -> Unit) {
-        val userAndHash = if (addAuth && authentication is LoxoneAuth.Token) {
-            val authenticator = authentication.authenticator
-            authenticator.user to authenticator.tokenHash(this@KtorHttpLoxoneClient, "http-autht")
-        } else {
-            null
+    /**
+     * Sends a [method] request to [path] of the endpoint and [read]s its answer. With [addAuth] and a token, it is
+     * signed with `autht` of a key of its own ([LoxoneTokenAuthenticator.signed]); the permit to sign goes back once
+     * the answer comes, before its body is read, so a large download doesn't hold up other requests.
+     */
+    @Suppress("LongParameterList")
+    private suspend fun <T> request(
+        method: HttpMethod = HttpMethod.Get,
+        addAuth: Boolean = true,
+        path: URLBuilder.() -> Unit,
+        body: HttpRequestBuilder.() -> Unit = {},
+        read: suspend (HttpResponse) -> T
+    ): T {
+        suspend fun send(autht: String?, sent: () -> Unit) = httpClient.prepareRequest {
+            this.method = method
+            url {
+                protocol = if (endpoint.useSsl) URLProtocol.HTTPS else URLProtocol.HTTP
+                host = endpoint.host
+                port = endpoint.port
+                appendEncodedPathSegments(endpoint.path)
+                path()
+                if (autht != null && authentication is LoxoneAuth.Token) {
+                    parameters.append("user", authentication.authenticator.user)
+                    parameters.append("autht", autht)
+                }
+            }
+            body()
+        }.execute { response ->
+            sent()
+            read(response)
         }
 
-        url {
-            protocol = if (endpoint.useSsl) URLProtocol.HTTPS else URLProtocol.HTTP
-            host = endpoint.host
-            port = endpoint.port
-            appendEncodedPathSegments(endpoint.path)
-            pathBuilder()
-            if (userAndHash != null) {
-                parameters.append("user", userAndHash.first)
-                parameters.append("autht", userAndHash.second)
-            }
+        return if (addAuth && authentication is LoxoneAuth.Token) {
+            authentication.authenticator.signed(this, ::send)
+        } else {
+            send(null) {}
         }
     }
 }

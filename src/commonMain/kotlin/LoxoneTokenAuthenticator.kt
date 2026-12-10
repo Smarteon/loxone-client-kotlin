@@ -14,6 +14,7 @@ import cz.smarteon.loxkt.message.sysCommand
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.decodeFromString
@@ -47,6 +48,8 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
     private val password: String? = profile.credentials?.password
 
     private val mutex = Mutex()
+
+    private val keys = Semaphore(CONCURRENT_KEYS)
 
     private var token: Token? by Delegates.observable(repository.getToken(profile)) { _, _, newValue ->
         if (newValue != null) {
@@ -184,8 +187,10 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
      */
     suspend fun resendLoginCode(client: LoxoneClient): LoginCode {
         val password = password ?: throw LoxoneException("No password of $user to ask for a login code with")
-        val hashing = client.callForMsg(commandForUser(user))
-        return client.callForMsg(Tokens.resendLoginCode(loxoneHashing(password, hashing, "otpresend", user), user))
+        return withKeys(1) {
+            val hashing = client.callForMsg(commandForUser(user))
+            client.callForMsg(Tokens.resendLoginCode(loxoneHashing(password, hashing, "otpresend", user), user))
+        }
     }
 
     private suspend fun refresh(client: LoxoneClient, current: Token, hashing: Hashing) {
@@ -241,12 +246,66 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
         }
     }
 
+    /**
+     * HMAC of the token for [operation], keyed with a new `getkey2`. The key signs one request only, and of the keys
+     * of a user not used yet the Miniserver holds just the last three (a Gen1 on firmware 17.3.11.23; keys of other
+     * users don't count): send the hash right away, and not alongside more than two other requests signed so, or
+     * the oldest are refused with 401, each a failed login.
+     *
+     * This authenticator and the HTTP client keep their own requests to [CONCURRENT_KEYS] keys at once; a hash got
+     * here is outside that count, so whoever sends it alongside them leaves the Miniserver fewer keys to spare.
+     */
     suspend fun tokenHash(client: LoxoneClient, operation: String) =
         LoxoneCrypto.loxoneHmac(
             checkNotNull(token) { "Token must be present for hashing" },
             client.callForMsg(commandForUser(user)),
             operation
         )
+
+    /**
+     * Runs [request] with the `autht` of a new key ([tokenHash]), under one of [CONCURRENT_KEYS] permits, which
+     * [request] returns by calling `sent` as soon as the Miniserver answers (it has used the key by then), or
+     * by finishing. Nested in a block that holds the permits already (a `refreshjwt` or `killtoken` over HTTP
+     * while authenticating), it takes none.
+     */
+    internal suspend fun <T> signed(client: LoxoneClient, request: suspend (autht: String, sent: () -> Unit) -> T): T {
+        if (holdsKeys()) return request(tokenHash(client, "http-autht")) {}
+        keys.acquire()
+        var held = true
+        val release = {
+            if (held) {
+                held = false
+                keys.release()
+            }
+        }
+        try {
+            return withContext(SigningKeys(this)) { request(tokenHash(client, "http-autht"), release) }
+        } finally {
+            release()
+        }
+    }
+
+    /**
+     * Runs [block], which gets `getkey2` keys and sends the requests they sign, holding [count] of the
+     * [CONCURRENT_KEYS] permits, so that the keys of this authenticator's requests stay among those the
+     * Miniserver holds ([tokenHash]). Nested in a block that holds permits already, it takes none.
+     */
+    private suspend fun <T> withKeys(count: Int, block: suspend () -> T): T {
+        if (holdsKeys()) return block()
+        var acquired = 0
+        try {
+            // Taken one by one: only the block under [mutex] takes more than one, so no two wait for each other.
+            repeat(count) {
+                keys.acquire()
+                acquired++
+            }
+            return withContext(SigningKeys(this)) { block() }
+        } finally {
+            repeat(acquired) { keys.release() }
+        }
+    }
+
+    private suspend fun holdsKeys() = currentCoroutineContext()[SigningKeys]?.authenticator === this
 
     private suspend fun execConditionalWithMutex(condition: () -> Boolean, block: suspend () -> Unit) {
         // The block's own refreshjwt and killtoken are authenticated: over HTTP the client signs them with
@@ -255,7 +314,9 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
         if (condition()) {
             mutex.withLock {
                 if (condition()) {
-                    withContext(Authenticating(this)) { block() }
+                    // All permits: refreshjwt and killtoken over HTTP take two keys at once, one hashing the token
+                    // in the path and one for `autht`.
+                    withContext(Authenticating(this)) { withKeys(CONCURRENT_KEYS) { block() } }
                 }
             }
         }
@@ -263,10 +324,21 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
 
     private companion object {
         val ONE_TIME_KEY = sysCommand<EmptyLoxoneMsgVal>("getkey", authenticated = false)
+
+        /**
+         * Keys of this authenticator's requests not used yet at once: one short of the three the Miniserver holds
+         * for a user, left to other clients of the same user.
+         */
+        const val CONCURRENT_KEYS = 2
     }
 
     private class Authenticating(val authenticator: LoxoneTokenAuthenticator) :
         AbstractCoroutineContextElement(Authenticating) {
         companion object Key : CoroutineContext.Key<Authenticating>
+    }
+
+    private class SigningKeys(val authenticator: LoxoneTokenAuthenticator) :
+        AbstractCoroutineContextElement(SigningKeys) {
+        companion object Key : CoroutineContext.Key<SigningKeys>
     }
 }
