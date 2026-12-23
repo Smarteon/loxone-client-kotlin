@@ -120,9 +120,10 @@ class KtorWebsocketLoxoneClient internal constructor(
     /**
      * Emits when the WebSocket session ends without [close] having been called: closed by the
      * Miniserver (e.g. program restart after a Config save), dropped by the network, or torn down
-     * after a missed keepalive. May emit more than once for the same loss.
+     * after a missed keepalive. May emit more than once for the same loss. This client can't resume the session:
+     * close it and create a new one.
      */
-    internal val sessionLost: SharedFlow<Unit> = _sessionLost.asSharedFlow()
+    val sessionLost: SharedFlow<Unit> = _sessionLost.asSharedFlow()
 
     override suspend fun <RESPONSE : LoxoneResponse> call(command: Command<RESPONSE>): RESPONSE {
         ensureSession()

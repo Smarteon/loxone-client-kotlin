@@ -265,6 +265,31 @@ object LoxoneCommands {
     }
 
     /**
+     * Commands operating controls, identified by [cz.smarteon.loxkt.app.Control.uuidAction]. The Miniserver
+     * answers with a value depending on the control, so send them with [LoxoneClient.call] and read
+     * [LoxoneMsg.value].
+     */
+    object Controls {
+
+        /**
+         * Sends [operation] to the control with [uuid], e.g. `on`, `Pulse` or `set/1/3;0;1440;0;0`. Slashes in
+         * [operation] separate parts of the command.
+         */
+        @JvmStatic
+        fun operate(uuid: String, operation: String): LoxoneMsgCommand<EmptyLoxoneMsgVal> =
+            spsCommand("io", uuid, *operation.split('/').toTypedArray())
+
+        /**
+         * [operate] for a control secured by the visualization password
+         * ([cz.smarteon.loxkt.app.Control.isSecured]).
+         * @param visuHash hash of the password for this one command, see [LoxoneTokenAuthenticator.visuHash]
+         */
+        @JvmStatic
+        fun secured(uuid: String, operation: String, visuHash: String): LoxoneMsgCommand<EmptyLoxoneMsgVal> =
+            spsCommand("ios", visuHash, uuid, *operation.split('/').toTypedArray())
+    }
+
+    /**
      * Commands related to app management.
      */
     object App {
