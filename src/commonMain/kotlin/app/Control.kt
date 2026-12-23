@@ -2,7 +2,13 @@ package cz.smarteon.loxkt.app
 
 import kotlin.js.JsExport
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.MapSerializer
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonTransformingSerializer
+import kotlinx.serialization.json.buildJsonObject
 
 // Control restriction bit positions
 const val RESTRICTION_BIT_REFERENCED_ONLY_INTERNAL = 0
@@ -25,7 +31,8 @@ const val RESTRICTION_BIT_READ_ONLY_EXTERNAL = 5
  * @property isSecured Whether visualization password is required
  * @property room UUID of the room this control belongs to
  * @property cat UUID of the category this control belongs to
- * @property states Map of state name to state UUID
+ * @property states Map of state name to state UUID; a state with a list of UUIDs (e.g. `temperatures` of an
+ * Intelligent Room Controller v1) is there as `name[0]`, `name[1]`, …
  * @property details Additional type-specific details as flexible JSON
  * @property subControls Map of sub-control name to sub-control definition
  * @property statistic Statistics configuration if enabled
@@ -49,7 +56,7 @@ data class Control(
     val defaultIcon: String? = null,
     val room: String? = null,
     val cat: String? = null,
-    val states: Map<String, String>? = null,
+    @Serializable(with = StatesSerializer::class) val states: Map<String, String>? = null,
     val details: JsonElement? = null,
     val subControls: Map<String, SubControl>? = null,
     val statistic: Statistic? = null,
@@ -115,7 +122,8 @@ data class Control(
  * @property isFavorite Whether the sub-control is marked as favorite
  * @property isSecured Whether visualization password is required
  * @property restrictions Additional restrictions as flexible JSON
- * @property states Map of state name to state UUID
+ * @property states Map of state name to state UUID; a state with a list of UUIDs (e.g. `temperatures` of an
+ * Intelligent Room Controller v1) is there as `name[0]`, `name[1]`, …
  * @property details Additional type-specific details
  */
 @JsExport
@@ -128,7 +136,7 @@ data class SubControl(
     val isFavorite: Boolean = false,
     val isSecured: Boolean = false,
     val restrictions: Int? = null,
-    val states: Map<String, String>? = null,
+    @Serializable(with = StatesSerializer::class) val states: Map<String, String>? = null,
     val details: JsonElement? = null,
 )
 
@@ -243,3 +251,23 @@ data class StatisticDataPoint(
     val format: String? = null,
     val output: String? = null,
 )
+
+/** Reads the states of a control, see [Control.states] for those with a list of UUIDs. */
+internal object StatesSerializer : JsonTransformingSerializer<Map<String, String>>(
+    MapSerializer(String.serializer(), String.serializer())
+) {
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        if (element is JsonObject && element.values.any { it is JsonArray }) {
+            buildJsonObject {
+                element.forEach { (name, value) ->
+                    if (value is JsonArray) {
+                        value.forEachIndexed { index, uuid -> put("$name[$index]", uuid) }
+                    } else {
+                        put(name, value)
+                    }
+                }
+            }
+        } else {
+            element
+        }
+}

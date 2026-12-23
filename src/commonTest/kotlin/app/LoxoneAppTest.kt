@@ -39,6 +39,26 @@ class LoxoneAppTest : ShouldSpec({
             app.controls shouldHaveSize 0
         }
 
+        should("parse a control state with a list of UUIDs") {
+            val control = json.decodeFromString<Control>(
+                """
+                {
+                    "name": "Heating",
+                    "type": "IRoomController",
+                    "uuidAction": "c-1",
+                    "states": {"tempTarget": "s-1", "temperatures": ["s-2", "s-3"]},
+                    "subControls": {
+                        "c-1/a": {"name": "A", "type": "X", "uuidAction": "c-1/a", "states": {"list": ["s-4"], "v": "s-5"}}
+                    }
+                }
+                """.trimIndent()
+            )
+
+            control.states shouldBe mapOf("tempTarget" to "s-1", "temperatures[0]" to "s-2", "temperatures[1]" to "s-3")
+            control.getSubControl("c-1/a")?.states shouldBe mapOf("list[0]" to "s-4", "v" to "s-5")
+            json.decodeFromString<Control>(json.encodeToString(control)) shouldBe control
+        }
+
         should("parse app with rooms") {
             val jsonString = """
                 {
