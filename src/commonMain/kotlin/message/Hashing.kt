@@ -2,11 +2,12 @@ package cz.smarteon.loxkt.message
 
 import kotlinx.serialization.Serializable
 
+/** @property hashAlg `SHA1` when null, as firmware before 10.3 doesn't send it */
 @Serializable
 data class Hashing(
     @Serializable(HexSerializer::class) val key: ByteArray,
     val salt: String,
-    val hashAlg: String?
+    val hashAlg: String? = null
 ) : LoxoneMsgVal {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -30,5 +31,8 @@ data class Hashing(
 
     companion object {
         fun commandForUser(user: String) = sysCommand<Hashing>("getkey2", user, authenticated = false)
+
+        /** Key and salt to hash [user]'s visualization password with, to operate a secured control. */
+        fun visuCommandForUser(user: String) = sysCommand<Hashing>("getvisusalt", user)
     }
 }

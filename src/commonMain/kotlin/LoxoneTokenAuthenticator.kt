@@ -13,6 +13,8 @@ import cz.smarteon.loxkt.message.TokenState
 import cz.smarteon.loxkt.message.sysCommand
 import io.github.oshai.kotlinlogging.KotlinLogging
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -63,8 +65,8 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
         }
     }
 
-    // Websockets that are authenticated
-    private val authWebsockets = mutableSetOf<WebsocketLoxoneClient>()
+    // Websockets that are authenticated; a flow for its atomic update, as closing a client doesn't take the lock
+    private val authWebsockets = MutableStateFlow(emptySet<WebsocketLoxoneClient>())
 
     // Whether this authenticator got the token with the password, rather than from the repository
     private var gotToken = false
@@ -85,7 +87,7 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
     suspend fun ensureAuthenticated(client: LoxoneClient, method: String?, loginCode: String?) =
         execConditionalWithMutex({
             !TokenState(token).isUsable ||
-                (client is WebsocketLoxoneClient && !authWebsockets.contains(client))
+                (client is WebsocketLoxoneClient && client !in authWebsockets.value)
         }) {
             val state = TokenState(token)
             val password = password
@@ -110,7 +112,7 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
                     gotToken = true
                     logger.debug { "Received token: $token" }
                     if (client is WebsocketLoxoneClient) {
-                        authWebsockets.add(client)
+                        authWebsockets.update { it + client }
                     }
                 }
 
@@ -122,7 +124,7 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
                         logger.debug { "Authenticating websocket with refreshed token" }
                         val authResponse = client.callForMsg(Tokens.auth(tokenHash(client, "authenticate"), user))
                         token = checkNotNull(token).merge(authResponse)
-                        authWebsockets.add(client)
+                        authWebsockets.update { it + client }
                     }
                 }
 
@@ -131,7 +133,7 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
                         logger.debug { "Authenticating websocket with token $token" }
                         val authResponse = client.callForMsg(Tokens.auth(tokenHash(client, "authenticate"), user))
                         token = token!!.merge(authResponse)
-                        authWebsockets.add(client)
+                        authWebsockets.update { it + client }
                     }
                 }
             }
@@ -216,7 +218,7 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
         } finally {
             token = null
             gotToken = false
-            authWebsockets.remove(client)
+            authWebsockets.update { sockets -> sockets.filterTo(mutableSetOf()) { it !== client } }
         }
     }
 
@@ -236,13 +238,13 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
      * for a reply that never comes.
      */
     suspend fun close(client: LoxoneClient) {
-        if (client !is WebsocketLoxoneClient || client !in authWebsockets) return
+        if (client !is WebsocketLoxoneClient || client !in authWebsockets.value) return
         try {
             if (settings.killTokenOnClose && gotToken) {
                 killToken(client)
             }
         } finally {
-            authWebsockets.remove(client)
+            authWebsockets.update { it - client }
         }
     }
 
@@ -261,6 +263,18 @@ class LoxoneTokenAuthenticator @JvmOverloads constructor(
             client.callForMsg(commandForUser(user)),
             operation
         )
+
+    /**
+     * Hash of the user's visualization password ([LoxoneCredentials.visuPassword]) for one secured command
+     * ([LoxoneCommands.Controls.secured]), made with a new key and salt from [client].
+     *
+     * @throws LoxoneException without a visualization password
+     */
+    suspend fun visuHash(client: LoxoneClient): String {
+        val visuPassword = profile.credentials?.visuPassword
+            ?: throw LoxoneException("No visualization password of $user to operate a secured control with")
+        return loxoneHashing(visuPassword, client.callForMsg(Hashing.visuCommandForUser(user)), "secured command")
+    }
 
     /**
      * Runs [request] with the `autht` of a new key ([tokenHash]), under one of [CONCURRENT_KEYS] permits, which

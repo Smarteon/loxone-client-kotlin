@@ -14,4 +14,9 @@ class HashingTest : StringSpec({
             "SHA1"
         )
     }
+
+    "should deserialize without algorithm as sent by firmware 10.2" {
+        loxJson.decodeFromString<Hashing>("""{"key":"4143","salt":"3130"}""") shouldBe
+            Hashing(byteArrayOf(65, 67), "3130", null)
+    }
 })

@@ -215,6 +215,10 @@ class HttpLoxoneClientTest : WordSpec({
                 """{"LL": {"value": {"token": "***", "key": "***", "validUntil": 1}}}"""
             redactSecrets("REQUEST: https://ms/jdev/sps/updateuserpwdh/1a-2b/75C4C904?user=u&autht=0A") shouldBe
                 "REQUEST: https://ms/jdev/sps/updateuserpwdh/1a-2b/***?user=u&autht=***"
+            redactSecrets("REQUEST: https://ms/jdev/sps/ios/05f9baa8/c-1/set/1?user=u&autht=0A") shouldBe
+                "REQUEST: https://ms/jdev/sps/ios/***/c-1/set/1?user=u&autht=***"
+            redactSecrets("""{"LL": { "control": "dev/sps/ios/05f9baa8/c-1/on", "value": "1", "Code": "200"}}""") shouldBe
+                """{"LL": { "control": "dev/sps/ios/***/c-1/on", "value": "1", "Code": "200"}}"""
             redactSecrets("REQUEST: https://ms/jdev/sys/getjwt/h/u/4/id/info?method=totp&otp=639c8b03") shouldBe
                 "REQUEST: https://ms/jdev/sys/getjwt/h/u/4/id/info?method=totp&otp=***"
         }

@@ -309,6 +309,21 @@ class LoxoneTokenAuthenticatorTest : ShouldSpec({
         }
     }
 
+    context("operating a secured control") {
+        // HMAC-SHA1 with key 3235 of the uppercase SHA1 of "visu:<salt>", computed with openssl
+        should("hash the visualization password") {
+            val profile = LoxoneProfile(local("192.168.7.77"), LoxoneCredentials(USER, "pass", "visu"))
+            val client = wsClient().apply { stubMsg("getvisusalt", HASHING) }
+
+            LoxoneTokenAuthenticator(profile, InMemoryTokenRepository()).visuHash(client) shouldBe "05f9baa86b0f247eddc2bbcef7b7cf3377383e99"
+        }
+
+        should("refuse without a visualization password") {
+            val (authenticator, _) = authenticatorOf()
+            shouldThrow<LoxoneException> { authenticator.visuHash(wsClient()) }
+        }
+    }
+
     context("with killTokenOnClose disabled") {
         val initialToken = Token("token", byteArrayOf(1), TimeUtils.currentLoxoneSeconds().plus(400), 0, false)
         val (authenticator, repository) = authenticatorOf(initialToken, LoxoneClientSettings(killTokenOnClose = false))

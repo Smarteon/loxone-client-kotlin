@@ -150,4 +150,15 @@ class LoxoneCommandsTest : ShouldSpec({
             }
         }
     }
+
+    should("operate a control") {
+        LoxoneCommands.Controls.operate("c-1", "Pulse").pathSegments shouldBe listOf("jdev", "sps", "io", "c-1", "Pulse")
+        LoxoneCommands.Controls.operate("c-1", "set/1/3;0;1440;0;0").pathSegments shouldBe
+            listOf("jdev", "sps", "io", "c-1", "set", "1", "3;0;1440;0;0")
+    }
+
+    should("operate a secured control") {
+        LoxoneCommands.Controls.secured("c-1", "set/1", "hash").pathSegments shouldBe
+            listOf("jdev", "sps", "ios", "hash", "c-1", "set", "1")
+    }
 })

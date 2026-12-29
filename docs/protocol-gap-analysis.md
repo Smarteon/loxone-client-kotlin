@@ -156,12 +156,11 @@ The library currently implements core authentication (token-based), basic WebSoc
 ### 🟡 Important Gaps (Extended Functionality)
 
 #### 5. Control Commands
-**Status:** Not Implemented  
+**Status:** Partially Implemented (`LoxoneCommands.Controls`: any command by its text)  
 **Impact:** Medium-High - Cannot control devices  
 **Protocol Reference:** CommunicatingWithMiniserver.md, "General Info" → "Commands"
 
 **Missing Components:**
-- Generic control command: `jdev/sps/io/{uuid}/{command}`
 - Control command support for various control types
 - Command response handling (state after execution)
 
@@ -249,13 +248,11 @@ The library currently implements core authentication (token-based), basic WebSoc
 - 406: Invalid code
 
 #### 13. Visualization Password Support
-**Status:** Not Implemented  
+**Status:** Partially Implemented (`LoxoneCommands.Controls.secured`, `LoxoneTokenAuthenticator.visuHash`)  
 **Impact:** Low - Limited use case  
 **Protocol Reference:** CommunicatingWithMiniserver.md, "General Info" → "Secured Commands"
 
 **Missing Components:**
-- Visualization salt: `jdev/sys/getvisusalt/{user}`
-- iOS command: `jdev/sps/ios/{hash}/{uuid}/{command}`
 - Visualization password check: `jdev/sps/checkuservisupwd/{hash}`
 
 #### 14. HTTP/HTTPS Status Detection

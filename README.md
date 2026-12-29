@@ -22,6 +22,7 @@ Key implemented features:
 - ✅ WebSocket and HTTP clients
 - ✅ Keep-alive mechanism
 - ✅ Basic API commands
+- ✅ Control commands, also secured by the visualization password
 - ✅ Multiplatform support (JVM, JS, Linux Native)
 - ✅ Binary event processing (real-time state updates)
 - ✅ Structure file parsing (LoxoneApp)
@@ -29,7 +30,6 @@ Key implemented features:
 
 Notable gaps (contributions welcome):
 - ⏳ Command encryption (AES + RSA)
-- ⏳ Control commands
 
 See the [gap analysis](docs/protocol-gap-analysis.md) for complete details and implementation roadmap.
 

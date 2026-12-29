@@ -83,6 +83,5 @@ Published as `cz.smarteon.loxone:loxone-client-kotlin` on Maven Central.
 
 ## Known gaps (contributions welcome)
 
-- Control commands
 - Token persistence and refresh
 - Icon/image download, statistics data

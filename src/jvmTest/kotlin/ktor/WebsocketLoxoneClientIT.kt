@@ -10,9 +10,12 @@ import io.kotest.core.spec.style.StringSpec
 import io.kotest.matchers.shouldBe
 import io.ktor.client.*
 import io.ktor.client.plugins.websocket.*
+import io.ktor.websocket.*
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration.Companion.milliseconds
@@ -41,6 +44,18 @@ class WebsocketLoxoneClientIT : StringSpec({
         bgDispatcher.scheduler.advanceTimeBy(245.seconds)
         ctx.received.receive() shouldBe "keepalive"
 
+        client.close()
+    }
+
+    "should tell when the Miniserver ends the session" {
+        val ctx = startTestWebSocketServer("jdev/cfg/api" to { _ -> send(Frame.Close()) })
+        val client = KtorWebsocketLoxoneClient(ctx.testedClient)
+        val lost = async(start = CoroutineStart.UNDISPATCHED) { client.sessionLost.first() }
+
+        val call = async { runCatching { client.callRaw("jdev/cfg/api") } }
+        withTimeout(5.seconds) { lost.await() }
+
+        call.cancel()
         client.close()
     }
 
