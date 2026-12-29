@@ -267,7 +267,8 @@ object LoxoneCommands {
     /**
      * Commands operating controls, identified by [cz.smarteon.loxkt.app.Control.uuidAction]. The Miniserver
      * answers with a value depending on the control, so send them with [LoxoneClient.call] and read
-     * [LoxoneMsg.value].
+     * [LoxoneMsg.value]. Unlike [callForMsg] it doesn't throw when the Miniserver refuses the command, e.g. because
+     * of a wrong visualization password: check that [LoxoneMsg.code] is [LoxoneMsg.CODE_OK].
      */
     object Controls {
 
